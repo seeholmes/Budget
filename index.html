@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <script defer src="./college-planner.js"></script>
+  <script defer src="./college-planner.js?v=4"></script>
   <style>
     :root {
       --bg: #f6f1e7;
@@ -227,7 +227,6 @@
     .tab-btn.active { color: var(--blue); background: var(--card); box-shadow: 0 1px 3px rgba(23,61,45,0.1); }
     .tab-btn svg { width: 20px; height: 20px; }
     .tab-btn span { font-size: 13px; font-weight: 600; }
-    .header[data-view="college"] :is(.doc-status, .file-actions, .file-menu-btn) { display: none; }
     #college-view { min-width: 0; }
     #college-view oink-college-planner { display: block; }
     /* SECTION LABEL */
@@ -1002,7 +1001,7 @@
     </nav>
   </aside>
   <div class="workspace">
-    <header class="header" id="app-header">
+    <header class="header">
       <div class="title-wrap">
         <svg class="mobile-brand-logo" viewBox="0 0 512 512" aria-hidden="true"><use href="#brand-mark"></use></svg>
         <div class="title-copy">
@@ -1064,15 +1063,48 @@ const DEFAULTS = {
     paychecks: { papa: 0, mama: 0 },
     transfer: { from: 'papa', amount: 0 }
   },
-  expenses: []
+  expenses: [],
+  collegePlan: null
 };
 
 const RECOVERY_KEY = 'budget_recovery_v2';
 const LEGACY_KEY = 'budget_v1';
+const LEGACY_COLLEGE_KEY = 'northstar-college-savings-plan-v1';
 const THEME_KEY = 'budget_theme';
 const DEFAULT_FILE_NAME = 'Untitled Oink.budget.json';
 
 const clone = value => JSON.parse(JSON.stringify(value));
+
+function normalizeCollegePlan(plan) {
+  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return null;
+  const startYear = Math.trunc(Number(plan.startYear));
+  const endYear = Math.trunc(Number(plan.endYear));
+  if (!(startYear >= 2020 && startYear <= 2059 &&
+      endYear >= startYear && endYear <= Math.min(2060, startYear + 19))) return null;
+  const nonnegative = value => Number.isFinite(+value) ? Math.max(0, +value) : 0;
+  const outgoing = {};
+  for (let year = 2020; year <= 2060; year++) {
+    const amount = nonnegative(plan.outgoing?.[year]);
+    if (amount > 0) outgoing[year] = amount;
+  }
+  return {
+    currentSavings: nonnegative(plan.currentSavings),
+    startYear,
+    endYear,
+    annualGrowth: Math.max(-20, Math.min(20, Number(plan.annualGrowth) || 0)),
+    outgoing
+  };
+}
+
+function emptyCollegePlan() {
+  const startYear = Math.max(2020, Math.min(2059, new Date().getFullYear()));
+  return { currentSavings: 0, startYear, endYear: Math.min(2060, startYear + 7), annualGrowth: 4, outgoing: {} };
+}
+
+function collegePlanFromLegacyFile(source) {
+  if (source?.schema !== 'northstar-college-savings-plan' || source.version !== 1) return null;
+  return normalizeCollegePlan(source.plan);
+}
 
 function normalizeExpense(item, fallbackId, type, sourceSchemaVersion) {
   const normalized = { ...item };
@@ -1138,33 +1170,47 @@ function normalizeBudget(raw) {
     : [];
   const rawExpenses = Array.isArray(source.expenses) ? source.expenses : [...legacyBills, ...legacySubs];
   budget.expenses = rawExpenses.map((item, index) => normalizeExpense(item, index + 1, item.type, sourceSchemaVersion));
+  budget.collegePlan = normalizeCollegePlan(source.collegePlan);
   return budget;
+}
+
+function withLegacyCollegePlan(initial, source) {
+  if (Object.hasOwn(source, 'collegePlan')) return initial;
+  try {
+    const collegePlan = collegePlanFromLegacyFile(JSON.parse(localStorage.getItem(LEGACY_COLLEGE_KEY)));
+    if (collegePlan) {
+      initial.data.collegePlan = collegePlan;
+      initial.dirty = true;
+      initial.migratedCollegePlan = true;
+    }
+  } catch {}
+  return initial;
 }
 
 function loadInitialBudget() {
   try {
     const recovery = JSON.parse(localStorage.getItem(RECOVERY_KEY));
     if (recovery && recovery.data) {
-      return {
+      return withLegacyCollegePlan({
         data: normalizeBudget(recovery.data),
         name: recovery.documentName || DEFAULT_FILE_NAME,
         dirty: !!recovery.isDirty
-      };
+      }, recovery.data);
     }
   } catch(e) {}
 
   try {
     const legacy = JSON.parse(localStorage.getItem(LEGACY_KEY));
     if (legacy) {
-      return {
+      return withLegacyCollegePlan({
         data: normalizeBudget(legacy),
         name: 'Migrated Oink.budget.json',
         dirty: true
-      };
+      }, legacy);
     }
   } catch(e) {}
 
-  return { data: clone(DEFAULTS), name: DEFAULT_FILE_NAME, dirty: false };
+  return withLegacyCollegePlan({ data: clone(DEFAULTS), name: DEFAULT_FILE_NAME, dirty: false }, {});
 }
 
 const initialBudget = loadInitialBudget();
@@ -1173,6 +1219,9 @@ let documentName = initialBudget.name;
 let fileHandle = null;
 let isDirty = initialBudget.dirty;
 let themeMode = localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light';
+if (initialBudget.migratedCollegePlan) {
+  try { writeRecovery(); } catch {}
+}
 
 function applyTheme() {
   document.documentElement.dataset.theme = themeMode;
@@ -1241,6 +1290,10 @@ function save() { markDirty(); }
 
 function resetTransientState() {
   currentTab = 'home';
+  document.getElementById('college-view').innerHTML = '';
+  document.querySelectorAll('.tab-btn').forEach(button => {
+    button.classList.toggle('active', button.dataset.tab === currentTab);
+  });
   editMode = false;
   billFilter = 'all';
   addingBill = false;
@@ -1311,6 +1364,19 @@ async function openBudget() {
 async function loadBudgetFromFile(nextFile, handle) {
   try {
     const parsed = JSON.parse(await nextFile.text());
+    if (parsed?.schema === 'northstar-college-savings-plan') {
+      const collegePlan = collegePlanFromLegacyFile(parsed);
+      if (!collegePlan) {
+        alert('Could not read that college plan file.');
+        return;
+      }
+      if (data.collegePlan && !confirm('Replace the college plan in this budget?')) return;
+      data.collegePlan = collegePlan;
+      document.getElementById('college-view').innerHTML = '';
+      markDirty();
+      switchTab('college');
+      return;
+    }
     data = normalizeBudget(parsed);
     documentName = ensureBudgetFileName(nextFile.name || DEFAULT_FILE_NAME);
     fileHandle = handle;
@@ -1395,7 +1461,7 @@ const CAT_ICONS = {
   housing:'🏠', utilities:'⚡', auto:'🚗', insurance:'🛡️', health:'💪',
   food:'🛒', tech:'💻', debt:'💳', savings:'🏦', home:'🔧',
   misc:'📦', media:'📺', photo:'📷', cloud:'☁️', ai:'🤖',
-  sports:'⚽', design:'🎨', education:'🎓', personalCare:'🧴', leisure:'🎟️'
+  sports:'⚽', design:'🎨', education:'🎓', personalCare:'🧴', leisure:'🎟️', college:'🎓'
 };
 
 const CAT_LABELS = { personalCare: 'Personal Care', leisure: 'Leisure' };
@@ -1406,7 +1472,7 @@ const CAT_COLORS = {
   insurance:'#7F617F', health:'#4F8B83', tech:'#586E75', savings:'#C69A3A',
   debt:'#C8705E', home:'#9A7445', misc:'#7A857D', media:'#A45F73',
   photo:'#4E8290', cloud:'#6C91A0', ai:'#876A91', sports:'#5D8A65', design:'#B58A45',
-  education:'#A96842', personalCare:'#B06D78', leisure:'#6F7FA6'
+  education:'#A96842', personalCare:'#B06D78', leisure:'#6F7FA6', college:'#417D8B'
 };
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const MONTHS_FULL = ['January','February','March','April','May','June','July','August','September','October','November','December'];
@@ -1609,6 +1675,12 @@ function monthlyEquiv(bill) {
 
 function expensesOf(type) {
   return data.expenses.filter(item => item.type === type);
+}
+
+function monthlyCollegeContributions() {
+  return expensesOf('bill')
+    .filter(payment => payment.cat === 'college' && payment.amount > 0)
+    .reduce((total, payment) => total + monthlyEquiv(payment), 0);
 }
 
 function nextExpenseId() {
@@ -2403,7 +2475,7 @@ function itemForm(type, item) {
   const isBill = type === 'bill';
   const isEdit = item !== null;
   const prefix = isEdit ? (isBill ? 'eb' : 'es') : (isBill ? 'nb' : 'ns');
-  const cats = Object.keys(CAT_ICONS);
+  const cats = Object.keys(CAT_ICONS).filter(category => category !== 'college' || isBill || item?.cat === 'college');
   const freqValue = isEdit && item.freq ? item.freq : 'monthly';
   const weekdayValue = isEdit && item.weekday != null ? item.weekday : 5;
   const amountLabel = freqValue === 'yearly' ? 'Annual payment' : freqValue === 'weekly' ? 'Weekly payment' : 'Monthly amount';
@@ -2711,7 +2783,6 @@ function renderChartSection() {
 function render() {
   const titles = { home:'Overview', pay:'Cash Flow', bills:'Spending', subs:'Subscriptions', college:'College Savings' };
   document.getElementById('page-title').textContent = titles[currentTab];
-  document.getElementById('app-header').dataset.view = currentTab;
   applyTheme();
   updateDocumentChrome();
   const showEdit = currentTab === 'bills' || currentTab === 'subs';
@@ -2722,7 +2793,19 @@ function render() {
   main.hidden = showCollege;
   collegeView.hidden = !showCollege;
   if (showCollege) {
-    if (!collegeView.firstElementChild) collegeView.innerHTML = '<oink-college-planner></oink-college-planner>';
+    const budgetedMonthly = monthlyCollegeContributions();
+    if (collegeView.firstElementChild) {
+      collegeView.firstElementChild.setBudgetedMonthly?.(budgetedMonthly);
+    } else {
+      const planner = document.createElement('oink-college-planner');
+      planner.plan = data.collegePlan || emptyCollegePlan();
+      planner.budgetedMonthly = budgetedMonthly;
+      planner.addEventListener('college-plan-change', event => {
+        data.collegePlan = normalizeCollegePlan(event.detail);
+        markDirty();
+      });
+      collegeView.appendChild(planner);
+    }
     return;
   }
   const map = { home:renderHome, pay:renderPayPeriods, bills:renderBills, subs:renderSubs };

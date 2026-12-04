@@ -1,8 +1,8 @@
-const CACHE_NAME = 'budget-shell-v2';
+const CACHE_NAME = 'budget-shell-v4';
 const APP_SHELL = [
   './',
   './index.html',
-  './college-planner.js',
+  './college-planner.js?v=4',
   './manifest.json',
   './icon.svg',
   './icon-192.png',

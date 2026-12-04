@@ -28,6 +28,9 @@ function createHarness(options = {}) {
     value: '',
     style: {},
     dataset: {},
+    addEventListener(type, handler) {
+      this[type] = handler;
+    },
     classList: {
       values: new Set(),
       toggle(name, force) {
@@ -46,6 +49,14 @@ function createHarness(options = {}) {
     },
     appendChild(child) {
       child.parentNode = this;
+      this.firstElementChild ||= child;
+    },
+    set innerHTML(value) {
+      this.html = value;
+      this.firstElementChild = null;
+    },
+    get innerHTML() {
+      return this.html;
     },
     removeChild(child) {
       if (child.parentNode === this) child.parentNode = null;
@@ -452,6 +463,47 @@ async function run() {
   assert(saveFallbackFlow.__harness.downloads.length === 1, 'Save fallback should download one budget file.');
   assert(saveFallbackFlow.__harness.downloads[0].download.endsWith('.json'), 'Save fallback download should use a JSON file name.');
   assert(vm.runInContext('isDirty', saveFallbackFlow) === false, 'Save fallback should clear dirty state after download starts.');
+
+  const legacyCollege = {
+    schema: 'northstar-college-savings-plan',
+    version: 1,
+    plan: { currentSavings: 12000, startYear: 2028, endYear: 2035, annualGrowth: 3.5, outgoing: { 2034: 24000 } }
+  };
+  const collegeFlow = createHarness({
+    storage: { 'northstar-college-savings-plan-v1': JSON.stringify(legacyCollege) }
+  });
+  const collegeStorage = collegeFlow.__harness.storage;
+  assert(vm.runInContext('isDirty', collegeFlow), 'Migrating a local college plan should mark the budget unsaved.');
+  assert(JSON.parse(collegeStorage.get('budget_recovery_v2')).data.collegePlan.currentSavings === 12000,
+    'A migrated college plan should immediately enter budget recovery.');
+  vm.runInContext('switchTab("college")', collegeFlow);
+  const collegeView = collegeFlow.__harness.elements.get('college-view');
+  assert(collegeView.firstElementChild.plan.outgoing[2034] === 24000, 'College should start with the active budget plan.');
+  collegeView.firstElementChild['college-plan-change']({
+    detail: { ...legacyCollege.plan, currentSavings: 13500, endYear: 2032 }
+  });
+  const collegeFile = collegeFlow.makeFile('with-college.budget.json', JSON.parse(vm.runInContext('serializeBudget()', collegeFlow)));
+  const collegeHandle = collegeFlow.makeHandle(collegeFile.name);
+  collegeFlow.testCollegeFile = collegeFile;
+  collegeFlow.testCollegeHandle = collegeHandle;
+  const reloadCollege = createHarness({ storage: Object.fromEntries(collegeStorage) });
+  assert(vm.runInContext('data.collegePlan.currentSavings', reloadCollege) === 13500, 'College edits should survive recovery.');
+  await vm.runInContext('newBudget()', collegeFlow);
+  assert(collegeView.firstElementChild === null && vm.runInContext('data.collegePlan', collegeFlow) === null,
+    'New budgets should start without the previous plan or its planner instance.');
+  await vm.runInContext('loadBudgetFromFile(testCollegeFile, testCollegeHandle)', collegeFlow);
+  vm.runInContext('switchTab("college")', collegeFlow);
+  assert(collegeView.firstElementChild.plan.currentSavings === 13500 && collegeView.firstElementChild.plan.outgoing[2034] === 24000,
+    'Opening a saved budget should restore its plan, including costs outside the current view.');
+  await vm.runInContext('saveBudget()', collegeFlow);
+  const savedCollege = JSON.parse(collegeFlow.__harness.writes[0].value).collegePlan;
+  assert(savedCollege.currentSavings === 13500 && savedCollege.outgoing[2034] === 24000,
+    'General File Save should include the college plan.');
+  collegeFlow.testLegacyCollege = collegeFlow.makeFile('legacy-college.json', legacyCollege);
+  await vm.runInContext('loadBudgetFromFile(testLegacyCollege, null)', collegeFlow);
+  assert(vm.runInContext('documentName', collegeFlow) === collegeFile.name &&
+    collegeView.firstElementChild.plan.currentSavings === 12000,
+    'Opening a standalone plan should update the active budget and refresh the planner.');
 
   const unloadFlow = createHarness();
   vm.runInContext('isDirty = true;', unloadFlow);

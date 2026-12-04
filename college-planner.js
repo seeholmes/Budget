@@ -18,25 +18,7 @@ class OinkCollegePlanner extends HTMLElement {
 
     * { box-sizing: border-box; }
     :host { background: var(--cream); color: var(--deep); }
-    button, input { font: inherit; }
-    button { cursor: pointer; }
-
-    .planner-toolbar {
-      align-items: center;
-      border-bottom: 1px solid var(--line);
-      display: flex;
-      justify-content: space-between;
-      padding: 12px 16px;
-    }
-
-    .topbar-actions { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; }
-    .file-status { color: var(--muted); flex-basis: 100%; font-size: 12px; overflow-wrap: anywhere; }
-    .file-status.error { color: var(--alert); }
-    .file-input { height: 1px; margin: -1px; overflow: hidden; padding: 0; position: absolute; width: 1px; clip: rect(0 0 0 0); }
-    .action-button { background: transparent; border: 1px solid var(--line); border-radius: 7px; color: var(--deep); font-size: 13px; font-weight: 700; min-height: 44px; padding: 0 12px; }
-    .action-button.primary { background: var(--forest); border-color: var(--forest); color: white; }
-    .action-button:hover { background: var(--paper); border-color: var(--forest); color: var(--deep); }
-    .action-button:focus-visible { outline: 2px solid var(--blue, var(--forest)); outline-offset: 2px; }
+    input { font: inherit; }
 
     .planner-content { padding: 16px; }
     .eyebrow { align-items: center; display: flex; font-size: 12px; font-weight: 700; gap: 10px; margin: 0 0 12px; text-transform: uppercase; }
@@ -79,6 +61,10 @@ class OinkCollegePlanner extends HTMLElement {
     .monthly strong { font-size: 44px; line-height: 1; max-width: 100%; overflow-wrap: anywhere; }
     .monthly span { color: #eee8de; font-size: 13px; font-weight: 800; }
     .result-message { color: #edf3ef; font-size: 13px; line-height: 1.5; margin: 8px 0 0; max-width: 670px; }
+    .funding-check { background: var(--panel); border-bottom: 1px solid var(--line); padding: 14px 20px; }
+    .funding-check[data-shortfall="true"] { background: var(--warning-soft, var(--panel)); }
+    .funding-check h3 { font-size: 13px; margin: 0 0 5px; }
+    .funding-check p { font-size: 13px; line-height: 1.5; margin: 0; }
 
     .summary { display: grid; grid-template-columns: minmax(190px, .75fr) minmax(0, 1.25fr); min-height: 385px; }
     .numbers, .chart-panel { min-width: 0; padding: 26px; }
@@ -114,21 +100,10 @@ class OinkCollegePlanner extends HTMLElement {
       footer { flex-direction: column; gap: 4px; }
     }
     @container (max-width: 430px) {
-      .action-button { font-size: 11px; padding: 0 9px; }
       .heading { display: block; }
     }
     @media (prefers-reduced-motion: reduce) { * { transition-duration: .01ms !important; } }
 </style>
-<div class="planner-toolbar">
-  <div class="topbar-actions">
-    <span class="file-status" id="fileStatus" aria-live="polite">Loading saved plan&hellip;</span>
-    <input class="file-input" id="importFile" type="file" accept="application/json,.json">
-    <button class="action-button" id="importPlan" type="button">Import plan</button>
-    <button class="action-button primary" id="exportPlan" type="button">Export plan</button>
-    <button class="action-button" id="reset" type="button">Reset example</button>
-  </div>
-</div>
-
 <div class="planner-content">
   <section class="grid">
     <div class="card inputs">
@@ -137,10 +112,10 @@ class OinkCollegePlanner extends HTMLElement {
       </div>
 
       <div class="setup">
-        <label class="field"><span>Current savings balance</span><input id="savings" type="number" min="0" value="25000"></label>
-        <label class="field"><span>Start year</span><input id="startYear" type="number" min="2020" max="2059" value="2026"></label>
-        <label class="field"><span>End year</span><input id="endYear" type="number" min="2026" max="2045" value="2033"></label>
-        <label class="field"><span>Annual growth %</span><input id="growth" type="number" min="-20" max="20" step="0.1" value="4"></label>
+        <label class="field"><span>Current savings balance</span><input id="savings" type="number" min="0"></label>
+        <label class="field"><span>Start year</span><input id="startYear" type="number" min="2020" max="2059"></label>
+        <label class="field"><span>End year</span><input id="endYear" type="number"></label>
+        <label class="field"><span>Annual growth %</span><input id="growth" type="number" min="-20" max="20" step="0.1"></label>
       </div>
 
       <div class="cost-heading">
@@ -156,6 +131,10 @@ class OinkCollegePlanner extends HTMLElement {
         <p class="eyebrow">Your monthly target</p>
         <div class="monthly"><strong id="monthly">$0</strong><span>per month</span></div>
         <p class="result-message" id="message"></p>
+      </div>
+      <div class="funding-check" id="fundingCheck">
+        <h3>College contributions in Spending</h3>
+        <p id="fundingStatus"></p>
       </div>
       <div class="summary">
         <div class="numbers">
@@ -184,22 +163,34 @@ class OinkCollegePlanner extends HTMLElement {
   }
 
   initialize(root) {
-    const PLAN_SCHEMA = "northstar-college-savings-plan";
-    const PLAN_VERSION = 1;
-    const PLAN_STORAGE_KEY = `${PLAN_SCHEMA}-v${PLAN_VERSION}`;
-    const defaults = { 2026: 0, 2027: 0, 2028: 0, 2029: 0, 2030: 22000, 2031: 24000, 2032: 26000, 2033: 28000 };
-    let outgoing = { ...defaults };
-    let storageReady = false;
-    let saveTimer;
+    const outgoing = { ...this.plan.outgoing };
     const currency = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+    const fundingCurrency = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+    const fundingCheck = root.getElementById("fundingCheck");
+    const fundingStatus = root.getElementById("fundingStatus");
+    let monthlyTarget = 0;
+
+    this.setBudgetedMonthly = amount => {
+      this.budgetedMonthly = amount;
+      const budgetedCents = Math.round(amount * 100);
+      const gap = monthlyTarget * 100 - budgetedCents;
+      fundingCheck.dataset.shortfall = gap > 0 ? "true" : "false";
+      const average = `${fundingCurrency.format(budgetedCents / 100)}/mo budgeted on average.`;
+      const status = gap > 0
+        ? ` Short by ${fundingCurrency.format(gap / 100)}/mo.`
+        : monthlyTarget > 0 ? " Meets the monthly target." : " No monthly contribution needed.";
+      fundingStatus.textContent = average + status;
+    };
 
     const savings = root.getElementById("savings");
     const startYear = root.getElementById("startYear");
     const endYear = root.getElementById("endYear");
     const growth = root.getElementById("growth");
     const costList = root.getElementById("costList");
-    const fileStatus = root.getElementById("fileStatus");
-    const importFile = root.getElementById("importFile");
+    savings.value = this.plan.currentSavings;
+    startYear.value = this.plan.startYear;
+    endYear.value = this.plan.endYear;
+    growth.value = this.plan.annualGrowth;
 
     function number(value) {
       const parsed = Number(value);
@@ -246,104 +237,17 @@ class OinkCollegePlanner extends HTMLElement {
       return Math.ceil(Math.max(0, required));
     }
 
-    function setFileStatus(message, isError = false) {
-      fileStatus.textContent = message;
-      fileStatus.classList.toggle("error", isError);
-    }
-
-    function exportedPlan() {
-      return {
-        schema: PLAN_SCHEMA,
-        version: PLAN_VERSION,
-        exportedAt: new Date().toISOString(),
-        plan: {
-          currentSavings: Math.max(0, number(savings.value)),
+    const publishPlan = () => {
+      this.dispatchEvent(new CustomEvent("college-plan-change", {
+        detail: {
+          currentSavings: number(savings.value),
           startYear: number(startYear.value),
           endYear: number(endYear.value),
-          annualGrowth: Math.min(20, Math.max(-20, number(growth.value))),
-          outgoing: Object.fromEntries(years().map((year) => [year, Math.max(0, number(outgoing[year] || 0))])),
+          annualGrowth: number(growth.value),
+          outgoing: { ...outgoing },
         },
-      };
-    }
-
-    function savePlanSoon() {
-      if (!storageReady) return;
-      window.clearTimeout(saveTimer);
-      saveTimer = window.setTimeout(() => {
-        try {
-          window.localStorage.setItem(PLAN_STORAGE_KEY, JSON.stringify(exportedPlan()));
-        } catch {
-          setFileStatus("Automatic saving is unavailable; use Export plan instead", true);
-        }
-      }, 150);
-    }
-
-    function normalizeImportedPlan(value) {
-      if (!value || typeof value !== "object") throw new Error("This is not a plan file.");
-      if (value.schema !== PLAN_SCHEMA || value.version !== PLAN_VERSION) throw new Error("This plan file uses an unsupported format.");
-      if (!value.plan || typeof value.plan !== "object") throw new Error("The plan details are missing.");
-
-      const plan = value.plan;
-      const saved = Number(plan.currentSavings);
-      const start = Number(plan.startYear);
-      const end = Number(plan.endYear);
-      const annualGrowth = Number(plan.annualGrowth);
-
-      if (!Number.isFinite(saved) || saved < 0) throw new Error("Current savings must be zero or more.");
-      if (!Number.isInteger(start) || start < 2020 || start > 2059) throw new Error("The start year is outside the supported range.");
-      if (!Number.isInteger(end) || end < start || end > Math.min(2060, start + 19)) throw new Error("The end year is outside the supported range.");
-      if (!Number.isFinite(annualGrowth) || annualGrowth < -20 || annualGrowth > 20) throw new Error("Annual growth must be between -20% and 20%.");
-      if (!plan.outgoing || typeof plan.outgoing !== "object") throw new Error("Yearly costs are missing.");
-
-      const importedOutgoing = {};
-      for (let year = start; year <= end; year += 1) {
-        const amount = Number(plan.outgoing[String(year)] ?? 0);
-        if (!Number.isFinite(amount) || amount < 0) throw new Error(`The cost for ${year} is invalid.`);
-        importedOutgoing[year] = amount;
-      }
-
-      return { saved, start, end, annualGrowth, outgoing: importedOutgoing };
-    }
-
-    function exportPlan() {
-      const blob = new Blob([JSON.stringify(exportedPlan(), null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `college-savings-plan-${startYear.value}-${endYear.value}.json`;
-      link.click();
-      URL.revokeObjectURL(url);
-      setFileStatus("Plan exported successfully");
-    }
-
-    function applyImportedPlan(imported) {
-      savings.value = imported.saved;
-      startYear.value = imported.start;
-      endYear.value = imported.end;
-      growth.value = imported.annualGrowth;
-      outgoing = imported.outgoing;
-    }
-
-    async function importPlanFile(file) {
-      const imported = normalizeImportedPlan(JSON.parse(await file.text()));
-      applyImportedPlan(imported);
-      updateYears();
-      setFileStatus(`Imported ${file.name}`);
-    }
-
-    function restoreSavedPlan() {
-      try {
-        const savedPlan = window.localStorage.getItem(PLAN_STORAGE_KEY);
-        if (!savedPlan) {
-          setFileStatus("Changes save automatically on this device");
-          return;
-        }
-        applyImportedPlan(normalizeImportedPlan(JSON.parse(savedPlan)));
-        setFileStatus("Saved plan restored from this device");
-      } catch {
-        setFileStatus("Automatic restore failed; import a backup or reset the plan", true);
-      }
-    }
+      }));
+    };
 
     function renderRows() {
       costList.innerHTML = "";
@@ -356,6 +260,7 @@ class OinkCollegePlanner extends HTMLElement {
           outgoing[year] = input.value;
           row.classList.toggle("has-cost", number(input.value) > 0);
           calculate();
+          publishPlan();
         });
         costList.appendChild(row);
       }
@@ -364,6 +269,8 @@ class OinkCollegePlanner extends HTMLElement {
 
     function calculate() {
       const monthly = solve();
+      monthlyTarget = monthly;
+      renderFundingCheck();
       const result = simulate(monthly);
       const total = years().reduce((sum, year) => sum + Math.max(0, number(outgoing[year] || 0)), 0);
       const saved = Math.max(0, number(savings.value));
@@ -392,7 +299,6 @@ class OinkCollegePlanner extends HTMLElement {
         column.innerHTML = `<div class="bar${point.withdrawal > 0 ? " withdrawal" : ""}" style="--height:${height}%"></div><span>${String(point.year).slice(2)}</span>`;
         chart.appendChild(column);
       }
-      savePlanSoon();
     }
 
     function updateYears() {
@@ -406,34 +312,15 @@ class OinkCollegePlanner extends HTMLElement {
       calculate();
     }
 
-    [savings, growth].forEach((input) => input.addEventListener("input", calculate));
-    startYear.addEventListener("change", updateYears);
-    endYear.addEventListener("change", updateYears);
-    root.getElementById("exportPlan").addEventListener("click", exportPlan);
-    root.getElementById("importPlan").addEventListener("click", () => importFile.click());
-    importFile.addEventListener("change", async () => {
-      const file = importFile.files && importFile.files[0];
-      if (!file) return;
-      try {
-        await importPlanFile(file);
-      } catch (error) {
-        setFileStatus(error instanceof Error ? error.message : "The plan could not be imported.", true);
-      } finally {
-        importFile.value = "";
-      }
-    });
-    root.getElementById("reset").addEventListener("click", () => {
-      savings.value = 25000;
-      startYear.value = 2026;
-      endYear.value = 2033;
-      growth.value = 4;
-      outgoing = { ...defaults };
+    const renderFundingCheck = () => this.setBudgetedMonthly(this.budgetedMonthly || 0);
+    [savings, growth].forEach(input => input.addEventListener("input", () => {
+      calculate();
+      publishPlan();
+    }));
+    [startYear, endYear].forEach(input => input.addEventListener("change", () => {
       updateYears();
-      setFileStatus("Example plan restored");
-    });
-
-    restoreSavedPlan();
-    storageReady = true;
+      publishPlan();
+    }));
     updateYears();
   }
 }
