@@ -10,6 +10,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-192.png">
+  <script defer src="./college-planner.js"></script>
   <style>
     :root {
       --bg: #f6f1e7;
@@ -226,6 +227,9 @@
     .tab-btn.active { color: var(--blue); background: var(--card); box-shadow: 0 1px 3px rgba(23,61,45,0.1); }
     .tab-btn svg { width: 20px; height: 20px; }
     .tab-btn span { font-size: 13px; font-weight: 600; }
+    .header[data-view="college"] :is(.doc-status, .file-actions, .file-menu-btn) { display: none; }
+    #college-view { min-width: 0; }
+    #college-view oink-college-planner { display: block; }
     /* SECTION LABEL */
     .section-label {
       font-size: 13px; font-weight: 600; color: var(--text2);
@@ -958,6 +962,7 @@
   <symbol id="icon-calendar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"/></symbol>
   <symbol id="icon-receipt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-2 2 2 2-2 2 2 2-2 2 2 2-2 2 2V2l-2 2-2-2-2 2-2-2-2 2-2-2-2 2z"/><path d="M16 8h-6M16 12h-6M13 16h-3"/></symbol>
   <symbol id="icon-card" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M6 15h2"/></symbol>
+  <symbol id="icon-graduation-cap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.91a2 2 0 0 0 1.66 0z"/><path d="M22 10v6M6 12.5V16a6 3 0 0 0 12 0v-3.5"/></symbol>
   <symbol id="icon-file-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M12 18v-6M9 15h6"/></symbol>
   <symbol id="icon-folder-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 14h15l-1.5 6H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v2"/><path d="m2 18 2-8h18l-2 8"/></symbol>
   <symbol id="icon-save" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol>
@@ -990,10 +995,14 @@
         <svg aria-hidden="true"><use href="#icon-card"></use></svg>
         <span>Subscriptions</span>
       </button>
+      <button class="tab-btn" onclick="switchTab('college')" data-tab="college">
+        <svg aria-hidden="true"><use href="#icon-graduation-cap"></use></svg>
+        <span>College</span>
+      </button>
     </nav>
   </aside>
   <div class="workspace">
-    <header class="header">
+    <header class="header" id="app-header">
       <div class="title-wrap">
         <svg class="mobile-brand-logo" viewBox="0 0 512 512" aria-hidden="true"><use href="#brand-mark"></use></svg>
         <div class="title-copy">
@@ -1016,6 +1025,7 @@
       </div>
     </header>
     <main id="main"></main>
+    <main id="college-view" hidden></main>
   </div>
 </div>
 <div id="file-sheet" class="sheet" hidden onclick="closeFileMenu()">
@@ -2699,14 +2709,24 @@ function renderChartSection() {
 }
 // ─── RENDER DISPATCH ──────────────────────────────────────────────────────────
 function render() {
-  const titles = { home:'Overview', pay:'Cash Flow', bills:'Spending', subs:'Subscriptions' };
+  const titles = { home:'Overview', pay:'Cash Flow', bills:'Spending', subs:'Subscriptions', college:'College Savings' };
   document.getElementById('page-title').textContent = titles[currentTab];
+  document.getElementById('app-header').dataset.view = currentTab;
   applyTheme();
   updateDocumentChrome();
   const showEdit = currentTab === 'bills' || currentTab === 'subs';
   document.getElementById('edit-btn').style.display = showEdit ? 'flex' : 'none';
+  const main = document.getElementById('main');
+  const collegeView = document.getElementById('college-view');
+  const showCollege = currentTab === 'college';
+  main.hidden = showCollege;
+  collegeView.hidden = !showCollege;
+  if (showCollege) {
+    if (!collegeView.firstElementChild) collegeView.innerHTML = '<oink-college-planner></oink-college-planner>';
+    return;
+  }
   const map = { home:renderHome, pay:renderPayPeriods, bills:renderBills, subs:renderSubs };
-  document.getElementById('main').innerHTML = (map[currentTab] || renderHome)();
+  main.innerHTML = (map[currentTab] || renderHome)();
 }
 
 function registerAppUpdater() {
