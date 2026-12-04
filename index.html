@@ -1117,6 +1117,11 @@ function normalizeExpense(item, fallbackId, type, sourceSchemaVersion) {
   normalized.dueDay = Number.isFinite(+normalized.dueDay) ? Math.max(0, Math.min(31, +normalized.dueDay)) : 0;
   normalized.dueMonth = Number.isFinite(+normalized.dueMonth) ? Math.max(1, Math.min(12, +normalized.dueMonth)) : 1;
   normalized.freq = normalized.freq === 'yearly' ? 'yearly' : normalized.freq === 'weekly' ? 'weekly' : 'monthly';
+  if (normalized.type === 'bill' && normalized.freq === 'monthly' &&
+      normalized.name.toLowerCase() === 'savings' &&
+      String(normalized.note ?? '').trim().toLowerCase() === 'divided into weekly payments') {
+    delete normalized.note;
+  }
   if (sourceSchemaVersion < 3 && normalized.freq === 'yearly') normalized.amount *= 12;
   normalized.weekday = Number.isFinite(+normalized.weekday) ? Math.max(0, Math.min(6, Math.trunc(+normalized.weekday))) : 5;
   if (normalized.freq !== 'weekly') delete normalized.weekday;
