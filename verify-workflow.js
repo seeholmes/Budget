@@ -5,6 +5,7 @@ const html = fs.readFileSync('index.html', 'utf8');
 const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
 const iconSvg = fs.readFileSync('icon.svg', 'utf8');
 const serviceWorker = fs.readFileSync('sw.js', 'utf8');
+const collegePlannerScript = fs.readFileSync('college-planner.js', 'utf8');
 const script = html.match(/<script>([\s\S]*)<\/script>/)[1].replace(/\nrender\(\);\s*$/, '');
 
 function pngDimensions(path) {
@@ -134,6 +135,9 @@ function createHarness(options = {}) {
   };
 
   vm.createContext(context);
+  context.HTMLElement = class {};
+  context.customElements = { define() {} };
+  vm.runInContext(collegePlannerScript, context);
   vm.runInContext(script, context);
 
   context.__harness = { storage, downloads, writes, alerts, listeners, elements };
@@ -504,6 +508,26 @@ async function run() {
   assert(vm.runInContext('documentName', collegeFlow) === collegeFile.name &&
     collegeView.firstElementChild.plan.currentSavings === 12000,
     'Opening a standalone plan should update the active budget and refresh the planner.');
+
+  vm.runInContext(`data.collegePlan = { currentSavings: 0, startYear: 2030, endYear: 2030, annualGrowth: 0, outgoing: { 2030: 12000 } };
+    data.expenses = normalizeBudget({ schemaVersion: 7, expenses: [
+      { id: 1, type: 'bill', cat: 'college', name: 'College savings', amount: 600, freq: 'monthly', person: 'papa' },
+      { id: 2, type: 'bill', cat: 'college', name: 'College top-up', amount: 1200, freq: 'yearly', person: 'mama' }
+    ] }).expenses;
+    switchTab('bills');`, collegeFlow);
+  const spending = collegeFlow.__harness.elements.get('main');
+  assert(spending.innerHTML.includes('Short by $300.00/mo'), 'Spending should show an existing College shortfall.');
+  vm.runInContext(`document.getElementById('eb-cat').value = 'college';
+    document.getElementById('eb-amount').value = '500';
+    document.getElementById('eb-freq').value = 'monthly';
+    updateCollegePaymentStatus('eb', 1);`, collegeFlow);
+  const draftStatus = collegeFlow.__harness.elements.get('eb-college-status');
+  assert(draftStatus.dataset.shortfall === 'true' && draftStatus.textContent.includes('Short by $400.00/mo'),
+    'An edited amount should replace its saved payment in the live check.');
+  vm.runInContext(`document.getElementById('eb-amount').value = '900';
+    updateCollegePaymentStatus('eb', 1);`, collegeFlow);
+  assert(draftStatus.dataset.shortfall === 'false' && draftStatus.textContent.includes('Meets the monthly target'),
+    'The live warning should clear when the draft covers the target.');
 
   const unloadFlow = createHarness();
   vm.runInContext('isDirty = true;', unloadFlow);

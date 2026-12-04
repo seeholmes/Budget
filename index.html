@@ -10,7 +10,6 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <script defer src="./college-planner.js?v=4"></script>
   <style>
     :root {
       --bg: #f6f1e7;
@@ -488,6 +487,8 @@
       font-size: 14px;
       line-height: 1.35;
     }
+    .college-payment-status { margin: 0 0 8px; font-size: 13px; color: var(--text2); }
+    .college-payment-status[data-shortfall="true"] { color: var(--text); background: var(--warning-soft); padding: 8px; border-radius: 6px; }
     .period-card {
       margin: 0 16px 12px;
       background: var(--card);
@@ -1051,6 +1052,7 @@
     </button>
   </div>
 </div>
+<script src="./college-planner.js?v=5"></script>
 <script>
 // ─── DATA ───────────────────────────────────────────────────────────────────
 const DEFAULTS = {
@@ -1677,10 +1679,30 @@ function expensesOf(type) {
   return data.expenses.filter(item => item.type === type);
 }
 
-function monthlyCollegeContributions() {
+function monthlyCollegeContributions(excludedId = null) {
   return expensesOf('bill')
-    .filter(payment => payment.cat === 'college' && payment.amount > 0)
+    .filter(payment => payment.id !== excludedId && payment.cat === 'college' && payment.amount > 0)
     .reduce((total, payment) => total + monthlyEquiv(payment), 0);
+}
+
+function spendingCollegeStatus(budgetedMonthly) {
+  if (!data.collegePlan) return { shortfall: false, text: 'Set up a College plan to check your savings target.' };
+  return collegeFundingStatus(collegeMonthlyTarget(data.collegePlan), budgetedMonthly);
+}
+
+function updateCollegePaymentStatus(prefix, id) {
+  const status = document.getElementById(`${prefix}-college-status`);
+  const category = document.getElementById(`${prefix}-cat`).value;
+  const previous = expensesOf('bill').find(payment => payment.id === id);
+  status.hidden = category !== 'college' && previous?.cat !== 'college';
+  if (status.hidden) return;
+  const amount = Number(document.getElementById(`${prefix}-amount`).value);
+  const freq = document.getElementById(`${prefix}-freq`).value;
+  const draft = category === 'college' && Number.isFinite(amount) && amount > 0
+    ? monthlyEquiv({ amount, freq }) : 0;
+  const funding = spendingCollegeStatus(monthlyCollegeContributions(id) + draft);
+  status.textContent = funding.text;
+  status.dataset.shortfall = String(funding.shortfall);
 }
 
 function nextExpenseId() {
@@ -2234,7 +2256,12 @@ function renderBills() {
   const totalM = bills.filter(b=>b.freq==='monthly').reduce((s,b)=>s+b.amount,0);
   const totalY = bills.filter(b=>b.freq==='yearly').reduce((s,b)=>s+b.amount,0);
 
-  let html = `<div class="filter-row">
+  const funding = data.collegePlan || expensesOf('bill').some(payment => payment.cat === 'college')
+    ? spendingCollegeStatus(monthlyCollegeContributions()) : null;
+  let html = funding && (funding.shortfall || !data.collegePlan)
+    ? `<div class="notice-card" role="status"><strong>College savings</strong><div>${funding.text}</div>
+        <button class="filter-chip" type="button" onclick="switchTab('college')">College plan</button></div>` : '';
+  html += `<div class="filter-row">
     ${billFilters.map(f=>`<button class="filter-chip${billFilter===f?' active':''}" onclick="setBillFilter('${f}')">${f==='all' ? 'All Spending' : f === 'unassigned' ? 'Needs assignment' : data.names[f]}</button>`).join('')}
   </div>`;
 
@@ -2485,6 +2512,8 @@ function itemForm(type, item) {
   const saveAction = isEdit ? `saveEdit('${type}',${item.id})` : `submitNew('${type}')`;
   const personValue = isEdit ? item.person : 'papa';
   const includeInTransfer = !isEdit || item.includeInTransfer !== false;
+  const updateCollege = isBill ? `updateCollegePaymentStatus('${prefix}',${item?.id ?? 'null'})` : '';
+  const collegeStatus = isBill && item?.cat === 'college' ? spendingCollegeStatus(monthlyCollegeContributions()) : null;
   return `<div class="add-form">
     <div style="font-weight:600;font-size:15px;margin-bottom:10px">${isEdit ? 'Edit' : 'New'} ${isBill ? 'Payment' : 'Subscription'}</div>
     <div class="form-grid full"><div class="form-field">
@@ -2494,11 +2523,11 @@ function itemForm(type, item) {
     <div class="form-grid">
       <div class="form-field">
         <span class="form-label" id="${prefix}-amount-label">${amountLabel}</span>
-        <input id="${prefix}-amount" class="form-input" type="number" inputmode="decimal" value="${v('amount')}" placeholder="0">
+        <input id="${prefix}-amount" class="form-input" type="number" inputmode="decimal" value="${v('amount')}" placeholder="0"${isBill ? ` oninput="${updateCollege}" aria-describedby="${prefix}-college-status"` : ''}>
       </div>
       <div class="form-field">
         <span class="form-label">Category</span>
-        <select id="${prefix}-cat" class="form-select">
+        <select id="${prefix}-cat" class="form-select"${isBill ? ` onchange="${updateCollege}"` : ''}>
           ${cats.map(c=>`<option value="${c}" ${sel('cat',c)}>${CAT_ICONS[c]} ${categoryLabel(c)}</option>`).join('')}
         </select>
       </div>
@@ -2514,7 +2543,7 @@ function itemForm(type, item) {
       </div>
       <div class="form-field">
         <span class="form-label">Frequency</span>
-        <select id="${prefix}-freq" class="form-select" onchange="updateDueMonthVisibility('${prefix}')">
+        <select id="${prefix}-freq" class="form-select" onchange="updateDueMonthVisibility('${prefix}')${isBill ? `;${updateCollege}` : ''}">
           <option value="monthly" ${sel('freq','monthly')}>Monthly</option>
           <option value="weekly" ${sel('freq','weekly')}>Weekly</option>
           <option value="yearly" ${sel('freq','yearly')}>Yearly</option>
@@ -2539,6 +2568,7 @@ function itemForm(type, item) {
         </select>
       </div>
     </div>
+    ${isBill ? `<p id="${prefix}-college-status" class="college-payment-status" role="status" data-shortfall="${!!collegeStatus?.shortfall}" ${collegeStatus ? '' : 'hidden'}>${collegeStatus?.text || ''}</p>` : ''}
     <label class="transfer-check">
       <input id="${prefix}-include-transfer" type="checkbox" ${includeInTransfer ? 'checked' : ''}>
       <span>Include in household transfer guidance</span>

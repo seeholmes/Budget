@@ -1,3 +1,44 @@
+function projectCollegePlan(plan, monthly) {
+  const rate = plan.annualGrowth / 1200;
+  let balance = plan.currentSavings;
+  let contributions = 0;
+  let investmentGrowth = 0;
+  const projection = [];
+  for (let year = plan.startYear; year <= plan.endYear; year++) {
+    for (let month = 0; month < 12; month++) {
+      const monthlyGrowth = balance * rate;
+      balance += monthlyGrowth + monthly;
+      investmentGrowth += monthlyGrowth;
+      contributions += monthly;
+    }
+    const withdrawal = Math.max(0, Number(plan.outgoing[year]) || 0);
+    balance -= withdrawal;
+    projection.push({ year, balance, withdrawal });
+  }
+  return { projection, contributions, investmentGrowth, endingBalance: balance };
+}
+
+function collegeMonthlyTarget(plan) {
+  const base = projectCollegePlan(plan, 0);
+  const oneDollar = projectCollegePlan({ ...plan, currentSavings: 0, outgoing: {} }, 1);
+  let required = 0;
+  base.projection.forEach((point, index) => {
+    if (point.balance < 0) required = Math.max(required, -point.balance / oneDollar.projection[index].balance);
+  });
+  return Math.ceil(required);
+}
+
+function collegeFundingStatus(monthlyTarget, budgetedMonthly) {
+  const cents = Math.round(budgetedMonthly * 100);
+  const gap = monthlyTarget * 100 - cents;
+  const currency = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+  const amount = `${currency.format(cents / 100)}/mo budgeted on average.`;
+  const status = gap > 0
+    ? ` Short by ${currency.format(gap / 100)}/mo.`
+    : monthlyTarget > 0 ? " Meets the monthly target." : " No monthly contribution needed.";
+  return { shortfall: gap > 0, text: amount + status };
+}
+
 class OinkCollegePlanner extends HTMLElement {
   connectedCallback() {
     if (this.shadowRoot) return;
@@ -165,21 +206,15 @@ class OinkCollegePlanner extends HTMLElement {
   initialize(root) {
     const outgoing = { ...this.plan.outgoing };
     const currency = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
-    const fundingCurrency = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
     const fundingCheck = root.getElementById("fundingCheck");
     const fundingStatus = root.getElementById("fundingStatus");
     let monthlyTarget = 0;
 
     this.setBudgetedMonthly = amount => {
       this.budgetedMonthly = amount;
-      const budgetedCents = Math.round(amount * 100);
-      const gap = monthlyTarget * 100 - budgetedCents;
-      fundingCheck.dataset.shortfall = gap > 0 ? "true" : "false";
-      const average = `${fundingCurrency.format(budgetedCents / 100)}/mo budgeted on average.`;
-      const status = gap > 0
-        ? ` Short by ${fundingCurrency.format(gap / 100)}/mo.`
-        : monthlyTarget > 0 ? " Meets the monthly target." : " No monthly contribution needed.";
-      fundingStatus.textContent = average + status;
+      const funding = collegeFundingStatus(monthlyTarget, amount);
+      fundingCheck.dataset.shortfall = String(funding.shortfall);
+      fundingStatus.textContent = funding.text;
     };
 
     const savings = root.getElementById("savings");
@@ -203,49 +238,17 @@ class OinkCollegePlanner extends HTMLElement {
       return Array.from({ length: end - start + 1 }, (_, index) => start + index);
     }
 
-    function simulate(monthly) {
-      const rate = Math.min(20, Math.max(-20, number(growth.value))) / 100 / 12;
-      let balance = Math.max(0, number(savings.value));
-      let contributions = 0;
-      let investmentGrowth = 0;
-      const projection = [];
-
-      for (const year of years()) {
-        for (let month = 0; month < 12; month += 1) {
-          const monthlyGrowth = balance * rate;
-          balance += monthlyGrowth;
-          investmentGrowth += monthlyGrowth;
-          balance += monthly;
-          contributions += monthly;
-        }
-        const withdrawal = Math.max(0, number(outgoing[year] || 0));
-        balance -= withdrawal;
-        projection.push({ year, balance, withdrawal });
-      }
-      return { projection, contributions, investmentGrowth, endingBalance: balance };
-    }
-
-    function solve() {
-      const base = simulate(0);
-      const oneDollar = simulate(1);
-      let required = 0;
-      base.projection.forEach((point, index) => {
-        if (point.balance >= 0) return;
-        const effect = oneDollar.projection[index].balance - point.balance;
-        if (effect > 0) required = Math.max(required, -point.balance / effect);
-      });
-      return Math.ceil(Math.max(0, required));
-    }
+    const currentPlan = () => ({
+      currentSavings: Math.max(0, number(savings.value)),
+      startYear: number(startYear.value),
+      endYear: number(endYear.value),
+      annualGrowth: Math.min(20, Math.max(-20, number(growth.value))),
+      outgoing: { ...outgoing },
+    });
 
     const publishPlan = () => {
       this.dispatchEvent(new CustomEvent("college-plan-change", {
-        detail: {
-          currentSavings: number(savings.value),
-          startYear: number(startYear.value),
-          endYear: number(endYear.value),
-          annualGrowth: number(growth.value),
-          outgoing: { ...outgoing },
-        },
+        detail: currentPlan(),
       }));
     };
 
@@ -268,10 +271,11 @@ class OinkCollegePlanner extends HTMLElement {
     }
 
     function calculate() {
-      const monthly = solve();
+      const plan = currentPlan();
+      const monthly = collegeMonthlyTarget(plan);
       monthlyTarget = monthly;
       renderFundingCheck();
-      const result = simulate(monthly);
+      const result = projectCollegePlan(plan, monthly);
       const total = years().reduce((sum, year) => sum + Math.max(0, number(outgoing[year] || 0)), 0);
       const saved = Math.max(0, number(savings.value));
 
